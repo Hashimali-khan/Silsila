@@ -110,7 +110,7 @@ class VoyageAIClient:
     async def embed_batch(
         self,
         texts: List[str],
-        on_usage: Optional[Callable[[int], Awaitable[None]]] = None,
+        on_usage: Optional[Callable[[int, int], Awaitable[None]]] = None,
     ) -> Tuple[List[List[float]], int]:
         if not texts:
             return [], 0
@@ -153,12 +153,12 @@ class VoyageAIClient:
             total_tokens = 0
             for batch_texts, batch_tokens in batches:
                 response = await self._embed_request(batch_texts, batch_tokens)
-                if on_usage is not None:
-                    await on_usage(response.total_tokens)
                 if len(response.embeddings) != len(batch_texts):
                     raise EmbeddingError(
                         "Voyage returned an unexpected number of embeddings for the submitted texts."
                     )
+                if on_usage is not None:
+                    await on_usage(response.total_tokens, len(batch_texts))
                 embeddings.extend(response.embeddings)
                 total_tokens += response.total_tokens
 

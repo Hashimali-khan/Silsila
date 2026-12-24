@@ -71,23 +71,39 @@ export function groupMessagesByDate<T extends { timestamp: string }>(
 // Step label for the ingestion progress display
 export const STEP_LABELS: Record<string, string> = {
   queued:    "Queued",
-  parsing:   "Parsing messages…",
+  parsing:   "Reading chat messages…",
   creating:  "Setting up contacts…",
-  storing:   "Saving to database…",
-  threading: "Detecting conversations…",
+  storing:   "Saving messages…",
+  threading: "Organizing conversations…",
   stats:     "Computing statistics…",
-  complete:  "Done!",
+  chunking:  "Preparing searchable sections…",
+  embedding: "Building search index…",
+  entity_extraction: "Analyzing people and events…",
+  chunk_enrichment: "Linking people to conversations…",
+  people_profiles: "Building participant profiles…",
+  complete:  "Import complete",
   failed:    "Failed",
 };
 
-export function stepProgress(step: string, total: number, processed: number): number {
+export function stepProgress(
+  step: string,
+  total: number,
+  processed: number,
+  totalChunks = 0,
+  embeddedChunks = 0,
+): number {
   const stepOrder: Record<string, number> = {
-    queued: 0, parsing: 15, creating: 30, storing: 50,
-    threading: 75, stats: 90, complete: 100, failed: 0,
+    queued: 0, parsing: 8, creating: 18, storing: 28,
+    threading: 48, stats: 58, chunking: 64, embedding: 73,
+    entity_extraction: 84, chunk_enrichment: 91,
+    people_profiles: 96, complete: 100, failed: 0,
   };
   const base = stepOrder[step] ?? 0;
   if (step === "storing" && total > 0) {
-    return 30 + (processed / total) * 20;
+    return 28 + (processed / total) * 20;
+  }
+  if (step === "embedding" && totalChunks > 0) {
+    return Math.min(83, 73 + (embeddedChunks / totalChunks) * 10);
   }
   return base;
 }

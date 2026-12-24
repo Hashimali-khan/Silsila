@@ -33,6 +33,8 @@ class JobStatusResponse(BaseModel):
     current_step: str
     total_messages: int
     processed_messages: int
+    total_chunks: int = 0
+    embedded_chunks: int = 0
     error_message: str | None
     chat_id: str | None
 
@@ -151,7 +153,8 @@ async def get_job_status(
         await set_rls_user(conn, user_id)
         row = await conn.fetchrow(
             """SELECT id::text AS job_id, status, current_step, total_messages,
-                      processed_messages, error_message,
+                      processed_messages, COALESCE(total_chunks, 0) AS total_chunks,
+                      COALESCE(embedded_chunks, 0) AS embedded_chunks, error_message,
                       chat_id::text
                FROM public.ingestion_jobs
                WHERE id = $1::uuid AND user_id = $2""",
@@ -175,7 +178,7 @@ async def stream_job_progress(
     the job reaches 'complete' or 'failed'. The frontend subscribes
     to this endpoint for live progress bar updates.
 
-    Event format:  data: {status, current_step, total_messages, processed_messages, chat_id}
+    Event format includes message and chunk counts, the current step, and terminal details.
     """
     try:
         uuid.UUID(job_id)
@@ -205,7 +208,9 @@ async def stream_job_progress(
                 await set_rls_user(conn, user_id)
                 record = await conn.fetchrow(
                     """SELECT status, current_step, total_messages,
-                              processed_messages, error_message, chat_id::text
+                              processed_messages, COALESCE(total_chunks, 0) AS total_chunks,
+                              COALESCE(embedded_chunks, 0) AS embedded_chunks,
+                              error_message, chat_id::text
                        FROM public.ingestion_jobs
                        WHERE id = $1::uuid""",
                     job_id,
@@ -220,6 +225,8 @@ async def stream_job_progress(
                 "current_step": record["current_step"],
                 "total_messages": record["total_messages"],
                 "processed_messages": record["processed_messages"],
+                "total_chunks": record["total_chunks"],
+                "embedded_chunks": record["embedded_chunks"],
                 "error_message": record["error_message"],
                 "chat_id": record["chat_id"],
             })

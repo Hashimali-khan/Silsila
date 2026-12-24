@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
+import { IngestionJobProvider } from "@/components/IngestionJobProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -59,7 +60,7 @@ export default function RootLayout({
           <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
         </head>
         <body className="h-full antialiased font-body text-on-surface bg-background min-h-screen selection:bg-primary/15 selection:text-primary">
-          {children}
+          <IngestionJobProvider>{children}</IngestionJobProvider>
         </body>
       </html>
     </ClerkProvider>

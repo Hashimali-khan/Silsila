@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import { AppNav } from "@/components/AppNav";
+import { useIngestionJob } from "@/components/IngestionJobProvider";
 import { STEP_LABELS, stepProgress } from "@/lib/utils";
 import type { JobStatus } from "@/lib/types";
 import { motion, AnimatePresence } from "framer-motion";
@@ -15,26 +16,65 @@ const BACKEND_URL =
 type UploadState =
   | { phase: "idle" }
   | { phase: "uploading" }
-  | { phase: "processing"; jobId: string; status: JobStatus }
-  | { phase: "done"; chatId: string }
   | { phase: "error"; message: string };
+
+type UploadViewState =
+  | UploadState
+  | { phase: "processing"; jobId: string; status: JobStatus }
+  | { phase: "done"; chatId: string | null };
+
+const PROGRESS_STAGES = [
+  { key: "parsing", label: "Parsing" },
+  { key: "storing", label: "Saving" },
+  { key: "threading", label: "Organizing" },
+  { key: "embedding", label: "Indexing" },
+  { key: "entity_extraction", label: "Analyzing" },
+  { key: "complete", label: "Done" },
+];
+
+const STEP_STAGE_INDEX: Record<string, number> = {
+  queued: 0,
+  parsing: 0,
+  creating: 1,
+  storing: 1,
+  threading: 2,
+  stats: 2,
+  chunking: 3,
+  embedding: 3,
+  entity_extraction: 4,
+  chunk_enrichment: 4,
+  people_profiles: 4,
+  complete: 5,
+};
 
 export default function UploadPage() {
   const router = useRouter();
   const { getToken, isLoaded, isSignedIn } = useAuth();
+  const {
+    activeJob,
+    trackJob,
+    clearActiveJob,
+    statusConnectionLost,
+    storageWarning,
+  } = useIngestionJob();
   const [state, setState] = useState<UploadState>({ phase: "idle" });
   const [dragOver, setDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-      }
-    };
-  }, []);
+  const viewState: UploadViewState = activeJob
+    ? activeJob.status.status === "complete"
+      ? { phase: "done", chatId: activeJob.status.chat_id }
+      : activeJob.status.status === "failed"
+        ? {
+            phase: "error",
+            message: activeJob.status.error_message || "Processing failed",
+          }
+        : {
+            phase: "processing",
+            jobId: activeJob.jobId,
+            status: activeJob.status,
+          }
+    : state;
 
   const startUpload = useCallback(
     async (file: File) => {
@@ -65,85 +105,13 @@ export default function UploadPage() {
         }
 
         const { job_id } = await res.json();
-
-        // Start checking job progress (token is refreshed on every poll tick)
-        subscribeToJobProgress(job_id);
+        trackJob(job_id, file.name);
       } catch (e) {
         setState({ phase: "error", message: e instanceof Error ? e.message : "Upload failed" });
       }
     },
-    [getToken, isLoaded, isSignedIn],
+    [getToken, isLoaded, isSignedIn, trackJob],
   );
-
-  const subscribeToJobProgress = (jobId: string) => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-    }
-
-    const handleJobUpdate = (job: JobStatus) => {
-      if (job.status === "complete" && job.chat_id) {
-        setState({ phase: "done", chatId: job.chat_id });
-        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-        setTimeout(() => router.push(`/chat/${job.chat_id}`), 1500);
-        return;
-      }
-      if (job.status === "failed") {
-        setState({ phase: "error", message: job.error_message || "Processing failed" });
-        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-        return;
-      }
-      setState({ phase: "processing", jobId, status: job });
-    };
-
-    const startPolling = () => {
-      pollIntervalRef.current = setInterval(async () => {
-        try {
-          // Always get a fresh token on every tick — Clerk tokens are short-lived
-          const freshToken = await getToken();
-          if (!freshToken) {
-            console.warn("[polling] getToken() returned null — skipping tick");
-            return;
-          }
-
-          const res = await fetch(`${BACKEND_URL}/api/parse/jobs/${jobId}`, {
-            headers: { Authorization: `Bearer ${freshToken}` },
-          });
-
-          if (res.status === 401) {
-            console.error("[polling] 401 after fresh token — stopping poll");
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-            setState({ phase: "error", message: "Session expired. Please refresh the page and sign in." });
-            return;
-          }
-
-          if (!res.ok) {
-            console.warn(`[polling] Transient error ${res.status}, retrying...`);
-            return;
-          }
-
-          const job: JobStatus = await res.json();
-          handleJobUpdate(job);
-        } catch (err) {
-          console.warn("[polling] Network error, will retry...", err);
-        }
-      }, 2000);
-    };
-
-    setState({
-      phase: "processing",
-      jobId,
-      status: {
-        job_id: jobId,
-        status: "pending",
-        current_step: "queued",
-        total_messages: 0,
-        processed_messages: 0,
-        error_message: null,
-        chat_id: null,
-      },
-    });
-    startPolling();
-  };
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
@@ -213,7 +181,7 @@ export default function UploadPage() {
           <AnimatePresence mode="wait">
             
             {/* IDLE DROPZONE */}
-            {state.phase === "idle" && (
+            {viewState.phase === "idle" && (
               isLoaded && !isSignedIn ? (
                 <motion.div
                   key="auth-required"
@@ -309,46 +277,56 @@ export default function UploadPage() {
             )}
 
             {/* UPLOADING STATE */}
-            {state.phase === "uploading" && (
+            {viewState.phase === "uploading" && (
               <StatusCard icon={<CloudUpload size={28} className="animate-bounce" />} title="Uploading..." subtitle={selectedFile?.name || ""}>
                 <ProgressBar value={20} animated />
               </StatusCard>
             )}
 
             {/* PROCESSING STATE */}
-            {state.phase === "processing" && (
+            {viewState.phase === "processing" && (
               <StatusCard
                 icon={<Settings size={28} className="animate-spin text-teal-600" />}
-                title={STEP_LABELS[state.status.current_step] || "Processing..."}
-                subtitle={selectedFile?.name || ""}
+                title={STEP_LABELS[viewState.status.current_step] || "Processing..."}
+                subtitle={
+                  activeJob?.jobId === viewState.jobId
+                    ? activeJob.fileName
+                    : selectedFile?.name || ""
+                }
                 iconBg="bg-teal-50"
               >
                 <ProgressBar
                   value={stepProgress(
-                    state.status.current_step,
-                    state.status.total_messages,
-                    state.status.processed_messages,
+                    viewState.status.current_step,
+                    viewState.status.total_messages,
+                    viewState.status.processed_messages,
+                    viewState.status.total_chunks,
+                    viewState.status.embedded_chunks,
                   )}
                   animated
                 />
                 <div className="flex flex-wrap justify-center gap-2 mt-6">
-                  {["parsing", "storing", "threading", "complete"].map((step) => {
-                    const order = ["parsing", "storing", "threading", "complete"];
-                    const currentIdx = order.indexOf(state.status.current_step);
-                    const stepIdx = order.indexOf(step);
-                    const done = stepIdx < currentIdx || state.status.current_step === "complete";
-                    const active = step === state.status.current_step;
+                  {PROGRESS_STAGES.map((stage, index) => {
+                    const currentIdx = STEP_STAGE_INDEX[viewState.status.current_step] ?? 0;
+                    const done = index < currentIdx || viewState.status.current_step === "complete";
+                    const active = index === currentIdx && viewState.status.current_step !== "complete";
                     return (
-                      <StepPill key={step} label={STEP_LABELS[step] || step} done={done} active={active} />
+                      <StepPill key={stage.key} label={stage.label} done={done} active={active} />
                     );
                   })}
                 </div>
-                {state.status.total_messages > 0 && (
+                {viewState.status.current_step === "embedding" &&
+                viewState.status.total_chunks > 0 ? (
                   <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[11px] font-extrabold text-on-surface-subtle mt-5 uppercase tracking-widest">
-                    {state.status.processed_messages.toLocaleString()} /{" "}
-                    {state.status.total_messages.toLocaleString()} messages
+                    {viewState.status.embedded_chunks.toLocaleString()} of{" "}
+                    {viewState.status.total_chunks.toLocaleString()} sections embedded
                   </motion.p>
-                )}
+                ) : viewState.status.total_messages > 0 ? (
+                  <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[11px] font-extrabold text-on-surface-subtle mt-5 uppercase tracking-widest">
+                    {viewState.status.processed_messages.toLocaleString()} of{" "}
+                    {viewState.status.total_messages.toLocaleString()} messages
+                  </motion.p>
+                ) : null}
                 <motion.div
                   initial={{ opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -356,25 +334,51 @@ export default function UploadPage() {
                   className="mt-6 p-4 bg-amber-50/80 border border-amber-200 rounded-2xl text-xs font-semibold text-amber-800 flex items-start gap-3 text-left shadow-sm backdrop-blur-sm"
                 >
                   <Sparkles size={16} className="mt-0.5 shrink-0 text-amber-600" />
-                  <p>The analysis engine may take up to 30 seconds to wake up on first use.</p>
+                  <p>
+                    You can leave this page. Importing continues in the background, and
+                    we’ll notify you when your chat is ready.
+                  </p>
                 </motion.div>
+                {statusConnectionLost && (
+                  <p role="status" className="mt-3 text-xs font-semibold text-amber-700">
+                    Reconnecting to progress updates…
+                  </p>
+                )}
+                {storageWarning && (
+                  <p role="status" className="mt-3 text-xs font-semibold text-amber-700">
+                    Your browser couldn’t save this job for recovery after a refresh.
+                  </p>
+                )}
               </StatusCard>
             )}
 
             {/* DONE STATE */}
-            {state.phase === "done" && (
+            {viewState.phase === "done" && (
               <StatusCard 
                 icon={<CheckCircle size={28} className="text-emerald-600" />} 
                 title="Processing complete!" 
-                subtitle="Redirecting to your chat..."
+                subtitle={
+                  viewState.chatId
+                    ? "Your imported chat is ready to explore."
+                    : "Import finished, but the chat link is unavailable."
+                }
                 iconBg="bg-emerald-50"
               >
                 <ProgressBar value={100} />
+                {viewState.chatId && (
+                  <button
+                    type="button"
+                    onClick={() => router.push(`/chat/${viewState.chatId}`)}
+                    className="mt-6 rounded-full bg-primary px-6 py-3 text-sm font-bold text-white shadow-btn-primary transition-colors hover:bg-primary-hover"
+                  >
+                    Open chat
+                  </button>
+                )}
               </StatusCard>
             )}
 
             {/* ERROR STATE */}
-            {state.phase === "error" && (
+            {viewState.phase === "error" && (
               <motion.div
                 key="error"
                 initial={{ opacity: 0, scale: 0.95 }}
@@ -387,10 +391,13 @@ export default function UploadPage() {
                   <AlertTriangle size={32} />
                 </div>
                 <h3 className="font-display font-extrabold text-2xl text-red-700 tracking-tight mb-2">Upload failed</h3>
-                <p className="text-sm font-medium text-red-600/80 mb-8 max-w-sm mx-auto">{state.message}</p>
+                <p className="text-sm font-medium text-red-600/80 mb-8 max-w-sm mx-auto">{viewState.message}</p>
                 <button
                   className="bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-8 rounded-full shadow-md hover:shadow-xl hover:-translate-y-0.5 active:translate-y-0 transition-all focus:ring-4 focus:ring-red-600/20"
-                  onClick={() => setState({ phase: "idle" })}
+                  onClick={() => {
+                    clearActiveJob();
+                    setState({ phase: "idle" });
+                  }}
                 >
                   Try again
                 </button>

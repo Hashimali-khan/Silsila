@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS public.ingestion_jobs (
     user_id             TEXT NOT NULL,
     chat_id             UUID REFERENCES public.chats(id) ON DELETE SET NULL,
     status              TEXT NOT NULL DEFAULT 'pending',
-    -- statuses: pending | parsing | storing | threading | chunking | embedding | complete | failed
+    -- statuses: pending | processing | complete | failed
     file_name           TEXT,
     total_messages      INTEGER DEFAULT 0,
     processed_messages  INTEGER DEFAULT 0,

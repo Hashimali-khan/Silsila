@@ -77,7 +77,7 @@ async def test_embed_batch_splits_by_token_and_api_batch_limits():
         assert calls == [["aa"], ["bbb", "c"]]
         assert embeddings == [[2.0], [3.0], [1.0]]
         assert tokens == 6
-        assert [call.args[0] for call in record_usage.await_args_list] == [2, 4]
+        assert [call.args for call in record_usage.await_args_list] == [(2, 1), (4, 2)]
 
 @pytest.mark.asyncio
 async def test_embed_batch_does_not_truncate_more_than_128_texts():

@@ -96,7 +96,7 @@ async def run_ingestion(
     try:
         # ── STEP 1: Parse ────────────────────────────────────────────────────
         await _update_job(pool, job_id, user_id,
-                          status="parsing", current_step="parsing",
+                          status="processing", current_step="parsing",
                           started_at=datetime.now(timezone.utc))
 
         messages = parse_whatsapp_export(file_content)
@@ -349,9 +349,6 @@ async def run_ingestion(
             async with pool.acquire() as conn:
                 await set_rls_user(conn, user_id)
 
-                async def record_embedding_usage(tokens_used: int) -> None:
-                    await record_token_usage(conn, user_id, job_id, tokens_used)
-
                 for i in range(0, len(chunks), CHUNK_BATCH_SIZE):
                     batch = chunks[i : i + CHUNK_BATCH_SIZE]
                     
@@ -370,6 +367,23 @@ async def run_ingestion(
                     
                     if chunks_to_embed:
                         texts = [c["content"] for c in chunks_to_embed]
+                        embedded_in_batch = 0
+
+                        async def record_embedding_usage(
+                            tokens_used: int,
+                            embedded_count: int,
+                        ) -> None:
+                            nonlocal embedded_in_batch
+                            await record_token_usage(conn, user_id, job_id, tokens_used)
+                            embedded_in_batch += embedded_count
+                            await conn.execute(
+                                """UPDATE public.ingestion_jobs
+                                   SET embedded_chunks = $2
+                                   WHERE id = $1""",
+                                job_id,
+                                embedded_chunks + embedded_in_batch,
+                            )
+
                         try:
                             embeddings, _ = await voyage_client.embed_batch(
                                 texts,

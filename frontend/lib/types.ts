@@ -51,10 +51,12 @@ export interface SearchResponse {
 
 export interface JobStatus {
   job_id: string;
-  status: "pending" | "parsing" | "storing" | "threading" | "stats" | "complete" | "failed";
+  status: "pending" | "processing" | "parsing" | "storing" | "threading" | "stats" | "complete" | "failed";
   current_step: string;
   total_messages: number;
   processed_messages: number;
+  total_chunks: number;
+  embedded_chunks: number;
   error_message: string | null;
   chat_id: string | null;
 }
