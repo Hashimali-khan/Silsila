@@ -9,14 +9,16 @@ GLOBAL REGISTRY → compact name→aliases lookup from all confirmed people
 
 For each Person entity extracted from a message:
   1. If it already exists as an exact alias → record entity_mention immediately.
-  2. Otherwise → ask Gemini with local window + global registry.
-  3. If confidence >= 0.9 → write entity_mention directly (auditable, reversible).
-  4. If confidence < 0.9 → queue alias_suggestion for HITL review.
+  2. If a local fuzzy alias match is unambiguous → record entity_mention.
+  3. Otherwise → ask Gemini with local window + global registry.
+  4. If confidence >= 0.9 → write entity_mention directly (auditable, reversible).
+  5. If confidence < 0.9 → queue alias_suggestion for HITL review.
 
 Original messages.content is NEVER modified. Annotations live in entity_mentions.
 """
 
 import logging
+from difflib import SequenceMatcher
 from typing import List, Dict, Any, Optional
 import asyncpg
 from pydantic import BaseModel, Field
@@ -24,6 +26,42 @@ from pydantic import BaseModel, Field
 from app.services.llm import llm_service
 
 logger = logging.getLogger(__name__)
+
+LOCAL_ALIAS_THRESHOLD = 0.92
+LOCAL_ALIAS_MARGIN = 0.05
+
+
+def _normalize_alias_name(name: str) -> str:
+    return "".join(char for char in name.casefold() if char.isalnum())
+
+
+def _match_local_alias(
+    name: str,
+    name_to_id: dict[str, str],
+) -> tuple[str, float] | None:
+    normalized_name = _normalize_alias_name(name)
+    if not normalized_name:
+        return None
+
+    scores_by_person: dict[str, float] = {}
+    for known_name, person_id in name_to_id.items():
+        normalized_known = _normalize_alias_name(known_name)
+        if not normalized_known:
+            continue
+        score = SequenceMatcher(
+            None, normalized_name, normalized_known, autojunk=False
+        ).ratio()
+        scores_by_person[person_id] = max(
+            scores_by_person.get(person_id, 0.0), score
+        )
+
+    ranked = sorted(scores_by_person.items(), key=lambda item: item[1], reverse=True)
+    if not ranked or ranked[0][1] < LOCAL_ALIAS_THRESHOLD:
+        return None
+    if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < LOCAL_ALIAS_MARGIN:
+        return None
+    return ranked[0]
+
 
 # ---------------------------------------------------------------------------
 # Pydantic schema for structured Gemini response
@@ -168,6 +206,7 @@ async def process_extracted_entities(
 
     For each Person entity:
     - Exact alias match  → entity_mention (resolution_method='exact_alias', confidence=1.0)
+    - Local high-confidence fuzzy match → entity_mention (resolution_method='local_fuzzy')
     - LLM high-conf ≥0.9 → entity_mention (resolution_method='llm_coref')
     - LLM low-conf  <0.9 → alias_suggestion (pending HITL)
     - is_new_person=True → alias_suggestion with no suggested_person_id
@@ -213,6 +252,20 @@ async def process_extracted_entities(
                     conn, user_id, message_id,
                     str(exact_row["person_id"]), name,
                     "exact_alias", 1.0,
+                )
+                continue
+
+            # Only auto-resolve high-confidence, unambiguous spelling variants.
+            local_match = _match_local_alias(name, name_to_id)
+            if local_match:
+                person_id, confidence = local_match
+                await _write_entity_mention(
+                    conn, user_id, message_id, person_id, name,
+                    "local_fuzzy", confidence,
+                )
+                logger.debug(
+                    "local_fuzzy '%s' → person %s (conf=%.2f)",
+                    name, person_id, confidence,
                 )
                 continue
 

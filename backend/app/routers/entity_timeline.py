@@ -27,7 +27,7 @@ router = APIRouter()
 
 class EntityMentionAnnotation(BaseModel):
     mention_text: str
-    resolution_method: str  # 'exact_alias' | 'llm_coref' | 'hitl_confirmed'
+    resolution_method: str  # 'exact_alias' | 'local_fuzzy' | 'llm_coref' | 'hitl_confirmed'
     confidence: float
 
 

@@ -37,6 +37,37 @@ async def test_exact_alias_creates_entity_mention():
 
 
 @pytest.mark.asyncio
+async def test_high_confidence_local_typo_match_skips_llm():
+    user_id = str(uuid.uuid4())
+    chat_id = str(uuid.uuid4())
+    message_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc)
+    people = [{
+        "id": "person-1",
+        "canonical_name": "Abdullah",
+        "message_count": 1,
+        "aliases": [],
+    }]
+    pool, conn = make_mock_pool(
+        [{"timestamp": timestamp}, None],
+        [people, []],
+    )
+
+    with patch(
+        "app.services.coreference.llm_service.generate_json",
+        new_callable=AsyncMock,
+    ) as generate_json:
+        await process_extracted_entities(
+            pool, user_id, chat_id, message_id, "Abdulah is here",
+            [{"text": "Abdulah", "label": "Person"}],
+        )
+
+    generate_json.assert_not_awaited()
+    assert "INSERT INTO public.entity_mentions" in conn.execute.await_args.args[0]
+    assert conn.execute.await_args.args[5] == "local_fuzzy"
+
+
+@pytest.mark.asyncio
 async def test_high_confidence_llm_match_creates_entity_mention():
     user_id = str(uuid.uuid4())
     chat_id = str(uuid.uuid4())
@@ -64,8 +95,8 @@ async def test_high_confidence_llm_match_creates_entity_mention():
         },
     ):
         await process_extracted_entities(
-            pool, user_id, chat_id, message_id, "Abdulah is here",
-            [{"text": "Abdulah", "label": "Person"}],
+            pool, user_id, chat_id, message_id, "Abdul is here",
+            [{"text": "Abdul", "label": "Person"}],
         )
 
     conn.execute.assert_awaited_once()
