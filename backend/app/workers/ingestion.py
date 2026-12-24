@@ -348,6 +348,10 @@ async def run_ingestion(
             
             async with pool.acquire() as conn:
                 await set_rls_user(conn, user_id)
+
+                async def record_embedding_usage(tokens_used: int) -> None:
+                    await record_token_usage(conn, user_id, job_id, tokens_used)
+
                 for i in range(0, len(chunks), CHUNK_BATCH_SIZE):
                     batch = chunks[i : i + CHUNK_BATCH_SIZE]
                     
@@ -367,8 +371,10 @@ async def run_ingestion(
                     if chunks_to_embed:
                         texts = [c["content"] for c in chunks_to_embed]
                         try:
-                            embeddings, tokens = await voyage_client.embed_batch(texts)
-                            await record_token_usage(conn, user_id, job_id, tokens)
+                            embeddings, _ = await voyage_client.embed_batch(
+                                texts,
+                                on_usage=record_embedding_usage,
+                            )
                             
                             await qdrant_service.batch_upsert(chunks_to_embed, embeddings)
                             embedded_chunks += len(chunks_to_embed)

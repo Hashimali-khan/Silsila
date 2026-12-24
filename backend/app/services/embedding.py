@@ -1,5 +1,10 @@
+import asyncio
 import logging
-from typing import List, Dict, Any, Optional, Tuple
+import time
+from collections import deque
+from threading import Lock
+from typing import Awaitable, Callable, Deque, List, Optional, Tuple
+
 import voyageai
 from tenacity import retry, wait_exponential, stop_after_attempt, retry_if_exception_type
 from app.config import settings
@@ -9,49 +14,157 @@ logger = logging.getLogger(__name__)
 
 # Note: Voyage AI batch limit for voyage-4 is 128 texts
 BATCH_SIZE = 128
+MAX_TOKENS_PER_MINUTE = 10_000
+MAX_REQUESTS_PER_MINUTE = 3
+RATE_LIMIT_WINDOW_SECONDS = 60.0
 VOYAGE_BUDGET = getattr(settings, "voyage_token_budget", 200_000_000)
+
 
 class EmbeddingError(Exception):
     pass
 
+
+class _SlidingWindowRateLimiter:
+    def __init__(
+        self,
+        max_requests: int = MAX_REQUESTS_PER_MINUTE,
+        max_tokens: int = MAX_TOKENS_PER_MINUTE,
+        window_seconds: float = RATE_LIMIT_WINDOW_SECONDS,
+    ):
+        self.max_requests = max_requests
+        self.max_tokens = max_tokens
+        self.window_seconds = window_seconds
+        self._events: Deque[Tuple[float, int]] = deque()
+        self._lock = Lock()
+
+    async def acquire(self, tokens: int) -> None:
+        if tokens > self.max_tokens:
+            raise EmbeddingError(
+                f"One text contains {tokens} tokens, exceeding the "
+                f"{self.max_tokens}-token per-minute limit. Split the text before embedding."
+            )
+
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self._events and now - self._events[0][0] >= self.window_seconds:
+                    self._events.popleft()
+
+                used_tokens = sum(event_tokens for _, event_tokens in self._events)
+                if (
+                    len(self._events) < self.max_requests
+                    and used_tokens + tokens <= self.max_tokens
+                ):
+                    self._events.append((now, tokens))
+                    return
+
+                wait_until = now
+                if len(self._events) >= self.max_requests:
+                    wait_until = max(
+                        wait_until,
+                        self._events[0][0] + self.window_seconds,
+                    )
+
+                if used_tokens + tokens > self.max_tokens:
+                    remaining_tokens = used_tokens
+                    for timestamp, event_tokens in self._events:
+                        remaining_tokens -= event_tokens
+                        if remaining_tokens + tokens <= self.max_tokens:
+                            wait_until = max(
+                                wait_until,
+                                timestamp + self.window_seconds,
+                            )
+                            break
+
+                delay = max(0.0, wait_until - now)
+
+            await asyncio.sleep(delay)
+
+
+_rate_limiter = _SlidingWindowRateLimiter()
+
+
 class VoyageAIClient:
     def __init__(self):
         self.api_key = getattr(settings, "VOYAGE_API_KEY", None)
-        self.model = getattr(settings, "VOYAGE_MODEL", "voyage-4/")
+        self.model = getattr(settings, "VOYAGE_MODEL", "voyage-4")
         if not self.api_key:
             raise ValueError("VOYAGE_API_KEY is not set. Embeddings will fail.")
-        self.client = voyageai.AsyncClient(api_key=self.api_key)
+        # Retries are handled below so every API attempt passes through the limiter.
+        self.client = voyageai.AsyncClient(api_key=self.api_key, max_retries=0)
 
     @retry(
         wait=wait_exponential(multiplier=2, min=2, max=8),
         stop=stop_after_attempt(3),
         retry=retry_if_exception_type(Exception),
-        reraise=True
+        reraise=True,
     )
-    async def embed_batch(self, texts: List[str]) -> Tuple[List[List[float]], int]:
-        """
-        Embeds a batch of texts using Voyage AI.
-        Returns a tuple of (embeddings, total_tokens_used).
-        Retries on failure (e.g., 429 Rate Limit) with exponential backoff.
-        """
-        if not self.client:
-            raise EmbeddingError("VOYAGE_API_KEY is not configured.")
+    async def _embed_request(self, texts: List[str], token_count: int):
+        await _rate_limiter.acquire(token_count)
+        return await self.client.embed(
+            texts,
+            model=self.model,
+            input_type="document",
+        )
 
+    async def embed_batch(
+        self,
+        texts: List[str],
+        on_usage: Optional[Callable[[int], Awaitable[None]]] = None,
+    ) -> Tuple[List[List[float]], int]:
         if not texts:
             return [], 0
 
-        # Enforce batch limit (just in case)
-        if len(texts) > BATCH_SIZE:
-            logger.warning(f"Batch size {len(texts)} exceeds max {BATCH_SIZE}. Truncating.")
-            texts = texts[:BATCH_SIZE]
+        if not self.client:
+            raise EmbeddingError("VOYAGE_API_KEY is not configured.")
 
         try:
-            response = await self.client.embed(
-                texts,
-                model=self.model,
-                input_type="document"
-            )
-            return response.embeddings, response.total_tokens
+            tokenized = self.client.tokenize(texts, model=self.model)
+            if len(tokenized) != len(texts):
+                raise EmbeddingError("Voyage tokenizer returned an unexpected number of inputs.")
+
+            token_counts = [len(item.ids) for item in tokenized]
+            batches: List[Tuple[List[str], int]] = []
+            batch_texts: List[str] = []
+            batch_tokens = 0
+
+            for index, (text, token_count) in enumerate(zip(texts, token_counts)):
+                if token_count > MAX_TOKENS_PER_MINUTE:
+                    raise EmbeddingError(
+                        f"Text at index {index} contains {token_count} tokens, exceeding the "
+                        f"{MAX_TOKENS_PER_MINUTE}-token per-minute limit. Split the text before embedding."
+                    )
+
+                if batch_texts and (
+                    len(batch_texts) >= BATCH_SIZE
+                    or batch_tokens + token_count > MAX_TOKENS_PER_MINUTE
+                ):
+                    batches.append((batch_texts, batch_tokens))
+                    batch_texts = []
+                    batch_tokens = 0
+
+                batch_texts.append(text)
+                batch_tokens += token_count
+
+            if batch_texts:
+                batches.append((batch_texts, batch_tokens))
+
+            embeddings: List[List[float]] = []
+            total_tokens = 0
+            for batch_texts, batch_tokens in batches:
+                response = await self._embed_request(batch_texts, batch_tokens)
+                if on_usage is not None:
+                    await on_usage(response.total_tokens)
+                if len(response.embeddings) != len(batch_texts):
+                    raise EmbeddingError(
+                        "Voyage returned an unexpected number of embeddings for the submitted texts."
+                    )
+                embeddings.extend(response.embeddings)
+                total_tokens += response.total_tokens
+
+            return embeddings, total_tokens
+        except EmbeddingError:
+            raise
         except Exception as e:
             logger.error(f"Voyage AI embedding error: {e}")
             raise EmbeddingError(f"Embedding failed: {e}") from e

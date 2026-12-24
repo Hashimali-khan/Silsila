@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # Voyage AI — embeddings ONLY, no fallback provider
     VOYAGE_API_KEY: str
-    VOYAGE_MODEL: str = "voyage-4/"
+    VOYAGE_MODEL: str = "voyage-4"
     VOYAGE_EMBEDDING_DIM: int = 1024
     VOYAGE_TOKEN_BUDGET: int = 200_000_000  # 200M one-time grant
 
