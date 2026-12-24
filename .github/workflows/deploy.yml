@@ -28,10 +28,20 @@ jobs:
             exit 1
           fi
 
+      - name: Configure Heroku backend path
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          project_path="$(heroku config:get PROJECT_PATH --app "$HEROKU_APP_NAME")"
+          if [ "$project_path" != "backend" ]; then
+            heroku config:set PROJECT_PATH=backend --app "$HEROKU_APP_NAME"
+          fi
+
       - name: Deploy backend to Heroku
         env:
           HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
           HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
         run: |
           heroku git:remote -a "$HEROKU_APP_NAME"
-          git subtree push --prefix backend heroku main
+          git push heroku main
