@@ -38,7 +38,7 @@ class Settings(BaseSettings):
 
     # Gemini — fallback LLM + entity suggestion only
     GEMINI_API_KEY: str | None = None
-    GEMINI_FLASH_MODEL: str = "gemini-3.7-flash"
+    GEMINI_FLASH_MODEL: str = "gemini-3.8-flash"
 
     # Sentry (optional — Phase 6)
     SENTRY_DSN: str = ""
