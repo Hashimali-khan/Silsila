@@ -57,6 +57,8 @@ export interface JobStatus {
   processed_messages: number;
   total_chunks: number;
   embedded_chunks: number;
+  current_step_progress: number;
+  current_step_total: number;
   error_message: string | null;
   chat_id: string | null;
 }

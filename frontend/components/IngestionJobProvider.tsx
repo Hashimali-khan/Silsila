@@ -79,6 +79,8 @@ function createInitialStatus(jobId: string): JobStatus {
     processed_messages: 0,
     total_chunks: 0,
     embedded_chunks: 0,
+    current_step_progress: 0,
+    current_step_total: 0,
     error_message: null,
     chat_id: null,
   };
@@ -387,6 +389,12 @@ export function IngestionJobProvider({ children }: { children: ReactNode }) {
                   {visibleJob.status.embedded_chunks.toLocaleString()} of{" "}
                   {visibleJob.status.total_chunks.toLocaleString()} sections embedded
                 </p>
+              ) : visibleJob.status.current_step === "entity_extraction" &&
+                visibleJob.status.current_step_total > 0 ? (
+                <p className="mt-1 text-[11px] text-on-surface-subtle">
+                  {visibleJob.status.current_step_progress.toLocaleString()} of{" "}
+                  {visibleJob.status.current_step_total.toLocaleString()} messages analyzed
+                </p>
               ) : visibleJob.status.total_messages > 0 ? (
                 <p className="mt-1 text-[11px] text-on-surface-subtle">
                   {visibleJob.status.processed_messages.toLocaleString()} of{" "}
@@ -413,6 +421,8 @@ export function IngestionJobProvider({ children }: { children: ReactNode }) {
                       visibleJob.status.processed_messages,
                       visibleJob.status.total_chunks,
                       visibleJob.status.embedded_chunks,
+                      visibleJob.status.current_step_progress,
+                      visibleJob.status.current_step_total,
                     )}%`,
                   }}
                 />

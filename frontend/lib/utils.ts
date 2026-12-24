@@ -91,6 +91,8 @@ export function stepProgress(
   processed: number,
   totalChunks = 0,
   embeddedChunks = 0,
+  currentStepProgress = 0,
+  currentStepTotal = 0,
 ): number {
   const stepOrder: Record<string, number> = {
     queued: 0, parsing: 8, creating: 18, storing: 28,
@@ -104,6 +106,12 @@ export function stepProgress(
   }
   if (step === "embedding" && totalChunks > 0) {
     return Math.min(83, 73 + (embeddedChunks / totalChunks) * 10);
+  }
+  if (step === "entity_extraction" && currentStepTotal > 0) {
+    return Math.min(
+      91,
+      84 + (Math.max(0, currentStepProgress) / currentStepTotal) * 7,
+    );
   }
   return base;
 }

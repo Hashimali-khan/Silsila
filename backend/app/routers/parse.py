@@ -35,6 +35,8 @@ class JobStatusResponse(BaseModel):
     processed_messages: int
     total_chunks: int = 0
     embedded_chunks: int = 0
+    current_step_progress: int = 0
+    current_step_total: int = 0
     error_message: str | None
     chat_id: str | None
 
@@ -154,7 +156,10 @@ async def get_job_status(
         row = await conn.fetchrow(
             """SELECT id::text AS job_id, status, current_step, total_messages,
                       processed_messages, COALESCE(total_chunks, 0) AS total_chunks,
-                      COALESCE(embedded_chunks, 0) AS embedded_chunks, error_message,
+                      COALESCE(embedded_chunks, 0) AS embedded_chunks,
+                      COALESCE(current_step_progress, 0) AS current_step_progress,
+                      COALESCE(current_step_total, 0) AS current_step_total,
+                      error_message,
                       chat_id::text
                FROM public.ingestion_jobs
                WHERE id = $1::uuid AND user_id = $2""",
@@ -210,6 +215,8 @@ async def stream_job_progress(
                     """SELECT status, current_step, total_messages,
                               processed_messages, COALESCE(total_chunks, 0) AS total_chunks,
                               COALESCE(embedded_chunks, 0) AS embedded_chunks,
+                              COALESCE(current_step_progress, 0) AS current_step_progress,
+                              COALESCE(current_step_total, 0) AS current_step_total,
                               error_message, chat_id::text
                        FROM public.ingestion_jobs
                        WHERE id = $1::uuid""",
@@ -227,6 +234,8 @@ async def stream_job_progress(
                 "processed_messages": record["processed_messages"],
                 "total_chunks": record["total_chunks"],
                 "embedded_chunks": record["embedded_chunks"],
+                "current_step_progress": record["current_step_progress"],
+                "current_step_total": record["current_step_total"],
                 "error_message": record["error_message"],
                 "chat_id": record["chat_id"],
             })

@@ -302,6 +302,8 @@ export default function UploadPage() {
                     viewState.status.processed_messages,
                     viewState.status.total_chunks,
                     viewState.status.embedded_chunks,
+                    viewState.status.current_step_progress,
+                    viewState.status.current_step_total,
                   )}
                   animated
                 />
@@ -321,6 +323,12 @@ export default function UploadPage() {
                     {viewState.status.embedded_chunks.toLocaleString()} of{" "}
                     {viewState.status.total_chunks.toLocaleString()} sections embedded
                   </motion.p>
+                ) : viewState.status.current_step === "entity_extraction" &&
+                  viewState.status.current_step_total > 0 ? (
+                  <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[11px] font-extrabold text-on-surface-subtle mt-5 uppercase tracking-widest">
+                    {viewState.status.current_step_progress.toLocaleString()} of{" "}
+                    {viewState.status.current_step_total.toLocaleString()} messages analyzed
+                  </motion.p>
                 ) : viewState.status.total_messages > 0 ? (
                   <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[11px] font-extrabold text-on-surface-subtle mt-5 uppercase tracking-widest">
                     {viewState.status.processed_messages.toLocaleString()} of{" "}
@@ -335,10 +343,23 @@ export default function UploadPage() {
                 >
                   <Sparkles size={16} className="mt-0.5 shrink-0 text-amber-600" />
                   <p>
-                    You can leave this page. Importing continues in the background, and
-                    we’ll notify you when your chat is ready.
+                    {viewState.status.processed_messages >= viewState.status.total_messages &&
+                    viewState.status.total_messages > 0
+                      ? "Your messages are saved. Final people and event analysis is continuing in the background."
+                      : "You can leave this page. Importing continues in the background, and we’ll notify you when your chat is ready."}
                   </p>
                 </motion.div>
+                {viewState.status.chat_id &&
+                  viewState.status.total_messages > 0 &&
+                  viewState.status.processed_messages >= viewState.status.total_messages && (
+                    <button
+                      type="button"
+                      onClick={() => router.push(`/chat/${viewState.status.chat_id}`)}
+                      className="mt-4 rounded-full border border-primary/30 px-5 py-2.5 text-sm font-bold text-primary transition-colors hover:bg-primary/5"
+                    >
+                      Open chat while analysis finishes
+                    </button>
+                  )}
                 {statusConnectionLost && (
                   <p role="status" className="mt-3 text-xs font-semibold text-amber-700">
                     Reconnecting to progress updates…

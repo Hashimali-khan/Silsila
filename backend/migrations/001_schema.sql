@@ -146,6 +146,8 @@ CREATE TABLE IF NOT EXISTS public.ingestion_jobs (
     processed_messages  INTEGER DEFAULT 0,
     total_chunks        INTEGER DEFAULT 0,
     embedded_chunks     INTEGER DEFAULT 0,
+    current_step_progress INTEGER NOT NULL DEFAULT 0,
+    current_step_total    INTEGER NOT NULL DEFAULT 0,
     voyage_tokens_used  INTEGER DEFAULT 0,
     current_step        TEXT DEFAULT 'waiting',
     error_message       TEXT,

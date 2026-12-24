@@ -404,7 +404,14 @@ async def run_ingestion(
             logger.info("Job %s: processed %d chunks (embedded or skipped)", job_id, embedded_chunks)
 
         # ── STEP 5.3: Entity Extraction ───────────────────────────────────────
-        await _update_job(pool, job_id, user_id, current_step="entity_extraction")
+        await _update_job(
+            pool,
+            job_id,
+            user_id,
+            current_step="entity_extraction",
+            current_step_progress=0,
+            current_step_total=len(non_system),
+        )
 
         async with pool.acquire() as conn:
             await set_rls_user(conn, user_id)
@@ -422,33 +429,44 @@ async def run_ingestion(
                     if entity_extractor.heuristic_scan(msg["content"]):
                         flagged_messages.append(msg)
                         
-                if not flagged_messages:
-                    continue
-                    
-                # Extract entities for the flagged messages
-                texts = [m["content"] for m in flagged_messages]
-                batch_entities = await entity_extractor.extract_entities_batch(texts)
-                
-                # Process the extracted entities
-                for msg, entities in zip(flagged_messages, batch_entities):
-                    if entities:
-                        await process_extracted_entities(
-                            pool=pool, 
-                            user_id=user_id, 
-                            chat_id=chat_id, 
-                            message_id=msg["_db_id"], 
-                            content=msg["content"], 
-                            entities=entities
-                        )
-                
-                extracted_messages += len(flagged_messages)
+                if flagged_messages:
+                    texts = [m["content"] for m in flagged_messages]
+                    batch_entities = await entity_extractor.extract_entities_batch(texts)
+
+                    for msg, entities in zip(flagged_messages, batch_entities):
+                        if entities:
+                            await process_extracted_entities(
+                                pool=pool,
+                                user_id=user_id,
+                                chat_id=chat_id,
+                                message_id=msg["_db_id"],
+                                content=msg["content"],
+                                entities=entities,
+                            )
+
+                    extracted_messages += len(flagged_messages)
+
+                await conn.execute(
+                    """UPDATE public.ingestion_jobs
+                       SET current_step_progress = $2
+                       WHERE id = $1""",
+                    job_id,
+                    i + len(batch),
+                )
                 
             logger.info("Job %s: extracted entities from %d flagged messages", job_id, extracted_messages)
 
         # ── STEP 5.5: Chunk Entity Enrichment ─────────────────────────────────
         # Backfill entity_ids onto message_chunks rows and Qdrant payloads.
         # Must run AFTER entity extraction so entity_mentions rows exist.
-        await _update_job(pool, job_id, user_id, current_step="chunk_enrichment")
+        await _update_job(
+            pool,
+            job_id,
+            user_id,
+            current_step="chunk_enrichment",
+            current_step_progress=0,
+            current_step_total=0,
+        )
         if chunks:
             async with pool.acquire() as conn:
                 await set_rls_user(conn, user_id)
@@ -456,7 +474,14 @@ async def run_ingestion(
             logger.info("Job %s: chunk entity enrichment complete", job_id)
 
         # ── STEP 5.6: Build People Profiles ───────────────────────────────────
-        await _update_job(pool, job_id, user_id, current_step="people_profiles")
+        await _update_job(
+            pool,
+            job_id,
+            user_id,
+            current_step="people_profiles",
+            current_step_progress=0,
+            current_step_total=0,
+        )
         
         # We don't need a connection here as build_person_profile manages its own
         for sender, person_id in person_map.items():
