@@ -10,21 +10,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
         
       - name: Install Heroku CLI
         run: curl -fsSL https://cli-assets.heroku.com/install-ubuntu.sh | sh
 
-      - name: Login to Heroku Container Registry
-        env:
-          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
-        run: heroku container:login
-        
-      - name: Build and push
+      - name: Verify Heroku production environment
         env:
           HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
           HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
         run: |
-          cd backend
-          heroku container:push web -a $HEROKU_APP_NAME
-          heroku container:release web -a $HEROKU_APP_NAME
+          environment="$(heroku config:get ENVIRONMENT --app "$HEROKU_APP_NAME")"
+          if [ "$environment" != "production" ]; then
+            echo "::error::Set the Heroku ENVIRONMENT config var to production before deploying."
+            exit 1
+          fi
+
+      - name: Deploy backend to Heroku
+        env:
+          HEROKU_API_KEY: ${{ secrets.HEROKU_API_KEY }}
+          HEROKU_APP_NAME: ${{ secrets.HEROKU_APP_NAME }}
+        run: |
+          heroku git:remote -a "$HEROKU_APP_NAME"
+          git subtree push --prefix backend heroku main
