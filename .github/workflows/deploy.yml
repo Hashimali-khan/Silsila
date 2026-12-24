@@ -45,3 +45,8 @@ jobs:
         run: |
           heroku git:remote -a "$HEROKU_APP_NAME"
           git push heroku main
+          release_status="$(heroku releases:info --json --app "$HEROKU_APP_NAME" | jq -r '.status // empty')"
+          if [ "$release_status" != "succeeded" ]; then
+            echo "::error::Heroku release did not succeed (status: ${release_status:-unknown})."
+            exit 1
+          fi
