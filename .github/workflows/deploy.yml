@@ -50,3 +50,9 @@ jobs:
             echo "::error::Heroku release did not succeed (status: ${release_status:-unknown})."
             exit 1
           fi
+          app_url="$(heroku apps:info --json --app "$HEROKU_APP_NAME" | jq -r '.web_url // empty')"
+          if [ -z "$app_url" ]; then
+            echo "::error::Could not determine the Heroku app URL."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 5 --retry-max-time 120 "${app_url%/}/api/health"
