@@ -23,7 +23,7 @@ google-genai>=1.0.0
 # Phase 3
 # Use the CPU wheel on Heroku; CUDA wheels exceed its slug size limit.
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch==2.16.0+cpu
+torch==2.15.0+cpu
 gliner>=0.2.13
 
 # Phase 6
