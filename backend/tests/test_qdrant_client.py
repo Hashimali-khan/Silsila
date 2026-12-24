@@ -11,7 +11,7 @@ async def test_ensure_collection(mock_qdrant_service):
     
     # We call ensure_collection on the real class but with patched client
     service = QdrantService()
-    service.client = mock_qdrant_service.client
+    service._client = mock_qdrant_service.client
     
     await service.ensure_collection()
     
@@ -35,7 +35,7 @@ async def test_ensure_collection_exists(mock_qdrant_service):
     mock_qdrant_service.client.create_collection = AsyncMock()
     
     service = QdrantService()
-    service.client = mock_qdrant_service.client
+    service._client = mock_qdrant_service.client
     
     await service.ensure_collection()
     
@@ -45,7 +45,8 @@ async def test_ensure_collection_exists(mock_qdrant_service):
 @pytest.mark.asyncio
 async def test_batch_upsert(mock_qdrant_service):
     service = QdrantService()
-    service.client = mock_qdrant_service.client
+    service._client = mock_qdrant_service.client
+    service._sparse_model = mock_qdrant_service.sparse_model
     service.client.upsert = AsyncMock()
     
     chunks = [

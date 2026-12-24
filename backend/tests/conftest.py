@@ -27,9 +27,11 @@ def mock_qdrant_service():
         mock_result.points = [mock_point]
         mock_service.client.query_points = AsyncMock(return_value=mock_result)
         
-        # mock generating sparse vector
         mock_sparse = MagicMock()
-        mock_service._generate_bm25_sparse_vector = MagicMock(return_value=mock_sparse)
+        mock_sparse.indices = [1, 2]
+        mock_sparse.values = [0.3, 0.7]
+        mock_service.sparse_model = MagicMock()
+        mock_service.sparse_model.embed.return_value = [mock_sparse]
         
         yield mock_service
 

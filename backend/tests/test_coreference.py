@@ -1,57 +1,102 @@
-import pytest
-from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
+
+import pytest
+
 from app.services.coreference import process_extracted_entities
 
+
+def make_mock_pool(fetchrow_results, fetch_results):
+    pool = MagicMock()
+    conn = AsyncMock()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    conn.fetchrow.side_effect = fetchrow_results
+    conn.fetch.side_effect = fetch_results
+    return pool, conn
+
+
 @pytest.mark.asyncio
-async def test_process_extracted_entities():
+async def test_exact_alias_creates_entity_mention():
     user_id = str(uuid.uuid4())
     chat_id = str(uuid.uuid4())
     message_id = str(uuid.uuid4())
-    
-    # Mock pool and conn
-    mock_pool = MagicMock()
-    mock_conn = AsyncMock()
-    mock_pool.acquire.return_value.__aenter__.return_value = mock_conn
-    
-    # --- Test 1: EXACT match ---
-    # fetchrow returns a dict-like object (mocking existing alias)
-    mock_conn.fetchrow.side_effect = [{"id": "alias1"}]
-    
-    entities = [{"text": "Abdullah", "label": "Person"}]
-    await process_extracted_entities(mock_pool, user_id, chat_id, message_id, "Abdullah is here", entities)
-    
-    # Should only call fetchrow once to check exact match, and NOT execute inserts
-    assert mock_conn.execute.call_count == 0
-    
-    # --- Test 2: FUZZY match high confidence (auto-merge) ---
-    mock_conn.reset_mock()
-    # First fetchrow: no exact match. Second fetchrow: fuzzy match > 0.85
-    mock_conn.fetchrow.side_effect = [
-        None, 
-        {"person_id": "p1", "canonical_name": "Abdullah", "sim": 0.90}
-    ]
-    
-    entities = [{"text": "Abdulah", "label": "Person"}]
-    await process_extracted_entities(mock_pool, user_id, chat_id, message_id, "Abdulah is here", entities)
-    
-    # Should call execute to insert into aliases
-    assert mock_conn.execute.call_count == 1
-    call_args = mock_conn.execute.call_args[0]
-    assert "INSERT INTO public.aliases" in call_args[0]
-    
-    # --- Test 3: LOW confidence (new person suggestion) ---
-    mock_conn.reset_mock()
-    # First fetchrow: no exact match. Second: fuzzy match < 0.5. Third: existing suggestion (None)
-    mock_conn.fetchrow.side_effect = [
-        None,
-        {"person_id": "p1", "canonical_name": "Abdullah", "sim": 0.30},
-        None
-    ]
-    
-    entities = [{"text": "Zayd", "label": "Person"}]
-    await process_extracted_entities(mock_pool, user_id, chat_id, message_id, "Zayd is here", entities)
-    
-    assert mock_conn.execute.call_count == 1
-    call_args = mock_conn.execute.call_args[0]
-    assert "INSERT INTO public.alias_suggestions" in call_args[0]
+    timestamp = datetime.now(timezone.utc)
+    pool, conn = make_mock_pool(
+        [{"timestamp": timestamp}, {"person_id": "person-1"}],
+        [[], []],
+    )
+
+    await process_extracted_entities(
+        pool, user_id, chat_id, message_id, "Abdullah is here",
+        [{"text": "Abdullah", "label": "Person"}],
+    )
+
+    conn.execute.assert_awaited_once()
+    assert "INSERT INTO public.entity_mentions" in conn.execute.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_high_confidence_llm_match_creates_entity_mention():
+    user_id = str(uuid.uuid4())
+    chat_id = str(uuid.uuid4())
+    message_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc)
+    people = [{
+        "id": "person-1",
+        "canonical_name": "Abdullah",
+        "message_count": 1,
+        "aliases": [],
+    }]
+    pool, conn = make_mock_pool(
+        [{"timestamp": timestamp}, None],
+        [people, []],
+    )
+
+    with patch(
+        "app.services.coreference.llm_service.generate_json",
+        new_callable=AsyncMock,
+        return_value={
+            "is_new_person": False,
+            "suggested_canonical_name": "Abdullah",
+            "confidence": 0.95,
+            "reasoning": "Matches the known person.",
+        },
+    ):
+        await process_extracted_entities(
+            pool, user_id, chat_id, message_id, "Abdulah is here",
+            [{"text": "Abdulah", "label": "Person"}],
+        )
+
+    conn.execute.assert_awaited_once()
+    assert "INSERT INTO public.entity_mentions" in conn.execute.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_new_person_creates_alias_suggestion():
+    user_id = str(uuid.uuid4())
+    chat_id = str(uuid.uuid4())
+    message_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc)
+    pool, conn = make_mock_pool(
+        [{"timestamp": timestamp}, None, None],
+        [[], []],
+    )
+
+    with patch(
+        "app.services.coreference.llm_service.generate_json",
+        new_callable=AsyncMock,
+        return_value={
+            "is_new_person": True,
+            "suggested_canonical_name": None,
+            "confidence": 0.6,
+            "reasoning": "No known person matches.",
+        },
+    ):
+        await process_extracted_entities(
+            pool, user_id, chat_id, message_id, "Zayd is here",
+            [{"text": "Zayd", "label": "Person"}],
+        )
+
+    conn.execute.assert_awaited_once()
+    assert "INSERT INTO public.alias_suggestions" in conn.execute.await_args.args[0]

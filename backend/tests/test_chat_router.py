@@ -1,3 +1,4 @@
+import json
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 from httpx import AsyncClient, ASGITransport
@@ -54,29 +55,20 @@ async def test_chat_endpoint_success(override_dependencies, mock_llm_service):
             
             assert response.status_code == 200
             
-            # Since it's SSE, the response is a stream. With ASGITransport, we get the body.
             content = response.content.decode("utf-8")
-            
-            # The SSE format is "data: {...}\n\n"
-            events = [line for line in content.split("\n") if line.startswith("data: ")]
-            
-            # Expected events:
-            # searching
-            # found 1 relevant chunks
-            # analyzing
-            # evidence
-            # token "mock"
-            # token " answer"
-            # done
-            
-            assert len(events) >= 7
-            assert "searching" in events[0]
-            assert "found 1 relevant chunks" in events[1]
-            assert "analyzing" in events[2]
-            assert "evidence" in events[3]
-            assert "mock" in events[4]
-            assert " answer" in events[5]
-            assert "done" in events[-1]
+            events = [
+                json.loads(line[len("data: "):])
+                for line in content.splitlines()
+                if line.startswith("data: ")
+            ]
+
+            assert [event["type"] for event in events] == [
+                "status", "status", "evidence", "token", "token", "done"
+            ]
+            assert "Searching" in events[0]["content"]
+            assert "Analyzing" in events[1]["content"]
+            assert events[3]["content"] == "mock"
+            assert events[4]["content"] == " answer"
 
 @pytest.mark.asyncio
 async def test_chat_endpoint_no_results(override_dependencies):
@@ -92,10 +84,12 @@ async def test_chat_endpoint_no_results(override_dependencies):
             
             assert response.status_code == 200
             content = response.content.decode("utf-8")
-            events = [line for line in content.split("\n") if line.startswith("data: ")]
-            
-            assert len(events) == 3
-            assert "searching" in events[0]
-            assert "found 0 messages" in events[1]
-            assert "error" in events[2]
-            assert "Could not find any relevant messages" in events[2]
+            events = [
+                json.loads(line[len("data: "):])
+                for line in content.splitlines()
+                if line.startswith("data: ")
+            ]
+
+            assert [event["type"] for event in events] == ["status", "error"]
+            assert "Searching" in events[0]["content"]
+            assert events[1]["content"] == "No messages found in this chat to answer from."

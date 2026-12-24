@@ -57,7 +57,7 @@ def test_build_chunks_formatting():
 @pytest.mark.asyncio
 async def test_process_chat_chunks():
     mock_conn = MagicMock()
-    mock_conn.copy_records_to_table = AsyncMock()
+    mock_conn.executemany = AsyncMock()
     
     threads_msgs = [
         [create_dummy_message(i) for i in range(5)], # thread 1
@@ -76,7 +76,6 @@ async def test_process_chat_chunks():
     # 1 chunk from thread 1, 2 chunks from thread 2 -> total 3
     assert len(result) == 3
     
-    mock_conn.copy_records_to_table.assert_called_once()
-    args, kwargs = mock_conn.copy_records_to_table.call_args
-    assert args[0] == "message_chunks"
-    assert len(kwargs["records"]) == 3
+    mock_conn.executemany.assert_awaited_once()
+    _, records = mock_conn.executemany.call_args.args
+    assert len(records) == 3
